@@ -9,6 +9,10 @@
   const sTone = $derived(slotTone(s, slots));
   const kTone = $derived(kvTone(s?.kv_use));
   const busy = $derived(s?.busy_slots ?? null);
+  // Up to 8 Slots show as bars. More Slots collapse to a grid of small squares
+  // that keeps the tile height: 8 columns up to 32 Slots, then 16, then 32.
+  const BAR_MAX = 8;
+  const gridCols = $derived(slots === null || slots <= 32 ? 8 : slots <= 64 ? 16 : 32);
   const svc = $derived(secondsParts(s?.mean_service_time));
   const oldest = $derived(secondsParts(s?.busy_for));
   const tot = $derived(dash.rangeTotals);
@@ -29,7 +33,13 @@
   >
     {#snippet extra()}
       {#if slots}
-        <span class="slots" aria-hidden="true">
+        <span
+          class="slots"
+          class:grid={slots > BAR_MAX}
+          class:dense={slots > 64}
+          style:--cols={gridCols}
+          aria-hidden="true"
+        >
           {#each { length: slots } as _, i (i)}
             <span class="slot" class:on={busy !== null && i < busy}></span>
           {/each}
@@ -123,6 +133,26 @@
   .slot.on {
     background: var(--accent);
     border-color: var(--accent);
+  }
+  .slots.grid {
+    display: inline-grid;
+    grid-template-columns: repeat(var(--cols), 6px);
+    grid-auto-rows: 6px;
+    gap: 2px;
+  }
+  .slots.grid .slot {
+    width: 6px;
+    height: 6px;
+    border-radius: 1px;
+  }
+  .slots.grid.dense {
+    grid-template-columns: repeat(var(--cols), 4px);
+    grid-auto-rows: 4px;
+    gap: 1px;
+  }
+  .slots.grid.dense .slot {
+    width: 4px;
+    height: 4px;
   }
 
   @media (max-width: 1280px) {

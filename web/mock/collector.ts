@@ -45,7 +45,8 @@ const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-const SLOTS = 4;
+// MOCK_SLOTS sets the Slot count, to check the Busy Slots tile at large counts.
+const SLOTS = Number(process.env.MOCK_SLOTS ?? 4);
 const KV_POOL = 1_048_576;
 const NPU_MODELS = ['decider-0.8b', 'qwen3-embedding-0.6b', 'qwen3-reranker-0.6b', 'qwen3.5-2b', 'qwen3guard-gen-0.6b'];
 
@@ -250,7 +251,7 @@ function load(t: number): number {
 }
 
 function values(t: number): Values {
-  const raw = load(t);
+  const raw = (load(t) * SLOTS) / 4;
   const busy = Math.min(SLOTS, Math.floor(raw));
   const queued = raw > SLOTS + 0.25 ? Math.floor((raw - SLOTS - 0.25) * 3) : 0;
   const n1 = smooth(t, 6 * SEC, 11);
