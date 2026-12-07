@@ -422,9 +422,16 @@ async fn metrics(State(app): State<App>) -> impl IntoResponse {
     for (n, v) in crate::rates::COUNTERS.iter().zip(i.tracker.adjusted) {
         text.push_str(&format!("# TYPE {n} counter\n{n} {v}\n"));
     }
+    let mut gauge_families = std::collections::BTreeSet::new();
     for (n, v) in &i.gauges {
         if !crate::rates::COUNTERS.contains(&n.as_str()) {
-            text.push_str(&format!("# TYPE {n} gauge\n{n} {v}\n"));
+            // TYPE identifies a metric family, not a labelled sample. Keep the
+            // full key on sample lines and declare each family only once.
+            let family = n.split_once('{').map_or(n.as_str(), |(name, _)| name);
+            if gauge_families.insert(family) {
+                text.push_str(&format!("# TYPE {family} gauge\n"));
+            }
+            text.push_str(&format!("{n} {v}\n"));
         }
     }
     let current = i
