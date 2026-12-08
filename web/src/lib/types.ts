@@ -127,6 +127,9 @@ export const SERIES_FIELDS = [
   'queued',
   'kv_use',
   'kv_reserved_use',
+  // Derived in the browser from kv_use and kv_reserved_use (see TimeBuffer.splitKv).
+  'kv_live_use',
+  'kv_cache_use',
   'gen_speed',
   'throughput',
   'prefill_speed',

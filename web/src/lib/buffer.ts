@@ -60,7 +60,22 @@ export class TimeBuffer {
       this.t.push(t);
       this.status.push(s.status?.[i] ?? null);
       for (const f of SERIES_FIELDS) this.cols[f].push(s[f]?.[i] ?? null);
+      const [live, cache] = TimeBuffer.splitKv(s.kv_use?.[i] ?? null, s.kv_reserved_use?.[i] ?? null);
+      this.cols.kv_live_use[this.cols.kv_live_use.length - 1] = live;
+      this.cols.kv_cache_use[this.cols.kv_cache_use.length - 1] = cache;
     }
+  }
+
+  /**
+   * Split KV pool use into the part live requests hold and the part the prompt cache holds.
+   * Live requests reserve prompt + max_tokens, which can be more than they hold, so the live
+   * part is capped at the total. The prompt cache is the rest of the held positions.
+   */
+  static splitKv(use: number | null, reservedUse: number | null): [number | null, number | null] {
+    if (use === null) return [null, null];
+    if (reservedUse === null) return [null, null];
+    const live = Math.min(Math.max(0, reservedUse), use);
+    return [live, Math.max(0, use - live)];
   }
 
   /** Append one live Sample. `kvPool` converts kv_reserved to a share. */
@@ -71,11 +86,14 @@ export class TimeBuffer {
     this.t.push(x.t);
     this.status.push(x.status);
     const reservedUse = x.kv_reserved !== null && kvPool ? x.kv_reserved / kvPool : null;
+    const [liveUse, cacheUse] = TimeBuffer.splitKv(x.kv_use, reservedUse);
     const row: Record<SeriesField, number | null> = {
       busy_slots: x.busy_slots,
       queued: x.queued,
       kv_use: x.kv_use,
       kv_reserved_use: reservedUse,
+      kv_live_use: liveUse,
+      kv_cache_use: cacheUse,
       gen_speed: x.gen_speed,
       throughput: x.throughput,
       prefill_speed: x.prefill_speed,

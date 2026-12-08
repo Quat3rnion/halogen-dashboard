@@ -114,10 +114,11 @@ export const CHARTS: ChartDef[] = [
   },
   {
     id: 'kv',
-    title: 'KV pool use',
+    title: 'KV pool use: live requests and prompt cache',
     lines: [
-      { field: 'kv_use', label: 'KV pool use', color: '--s1', scale: 'pct', fmt: (v) => pct(v), fill: true, maxOf: 'kv_use_max' },
-      { field: 'kv_reserved_use', label: 'Reserved', color: '--s2', scale: 'pct', fmt: (v) => pct(v) },
+      { field: 'kv_use', label: 'Total held', color: '--s1', scale: 'pct', fmt: (v) => pct(v), maxOf: 'kv_use_max' },
+      { field: 'kv_cache_use', label: 'Prompt cache', color: '--s5', scale: 'pct', fmt: (v) => pct(v), fill: true },
+      { field: 'kv_live_use', label: 'Live requests', color: '--s2', scale: 'pct', fmt: (v) => pct(v), fill: true },
     ],
     axes: [{ scale: 'pct', side: 'left', unit: '%', tick: pctTick, minMax: 1 }],
   },
