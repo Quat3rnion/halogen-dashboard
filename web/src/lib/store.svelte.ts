@@ -3,7 +3,7 @@
 
 import { fetchEvents, fetchSeries } from './api';
 import { mergeIntervals, TimeBuffer, type Interval } from './buffer';
-import type { CacheInfo, HEvent, Info, Sample, Series, Snapshot, Totals } from './types';
+import type { Amend, CacheInfo, HEvent, Info, Sample, Series, Snapshot, Totals } from './types';
 
 export type RangeId = 'live' | '15m' | '1h' | '6h' | '24h' | '7d' | '30d';
 
@@ -194,6 +194,12 @@ class Dashboard {
     };
     es.addEventListener('snapshot', (e) => this.onSnapshot(parse<Snapshot>(e)));
     es.addEventListener('sample', (e) => this.onSample(parse<Sample>(e)));
+    es.addEventListener('amend', (e) => {
+      this.lastMessage = Date.now();
+      // The Collector amended a past Sample: redraw the chart with the estimate.
+      const v = parse<Amend>(e);
+      if (v && this.live.amend(v)) this.scheduleDraw();
+    });
     es.addEventListener('info', (e) => {
       this.lastMessage = Date.now();
       const v = parse<Info>(e);

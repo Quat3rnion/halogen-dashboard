@@ -1,5 +1,5 @@
 use crate::{
-    rates::{Frame, apply_rates, cache_totals, totals},
+    rates::{Frame, Spread, apply_rates, cache_totals, totals},
     types::{Event, Sample, Status},
 };
 use anyhow::{Context, Result, bail};
@@ -10,6 +10,10 @@ use std::{collections::BTreeMap, path::Path};
 
 pub const RAW_MS: i64 = 48 * 60 * 60 * 1000;
 pub const RETAIN_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Completion spreads older than this before a queried range are not loaded. A
+/// request that ran longer than a day is rare, and its oldest spread seconds then
+/// leave the estimate.
+pub const SPREAD_MARGIN_MS: i64 = 24 * 60 * 60 * 1000;
 pub const FIELDS: [&str; 25] = [
     "busy_slots",
     "queued",
@@ -149,6 +153,9 @@ impl Rollup {
 pub struct Store {
     pub conn: Connection,
     pending: Option<Rollup>,
+    /// Completion spreads, oldest first. Amends stored history; kept in memory
+    /// and in the `spreads` table so amends survive a Collector restart.
+    spreads: Vec<Spread>,
 }
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -157,7 +164,7 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS raw(t INTEGER PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS rollups(t INTEGER PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_time ON events(t);")?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS raw(t INTEGER PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS rollups(t INTEGER PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_time ON events(t); CREATE TABLE IF NOT EXISTS spreads(t INTEGER NOT NULL,data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS spreads_time ON spreads(t);")?;
         let pending = conn
             .query_row(
                 "SELECT data FROM rollups ORDER BY t DESC LIMIT 1",
@@ -167,7 +174,138 @@ impl Store {
             .ok()
             .map(|s| serde_json::from_str(&s))
             .transpose()?;
-        Ok(Self { conn, pending })
+        let mut stmt = conn.prepare("SELECT data FROM spreads ORDER BY t")?;
+        let spreads = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|s| Ok(serde_json::from_str(&s?)?))
+            .collect::<Result<Vec<Spread>>>()?;
+        drop(stmt);
+        Ok(Self {
+            conn,
+            pending,
+            spreads,
+        })
+    }
+    /// Records the completion spreads of one Scrape: in memory for amending
+    /// stored history, and in the database so the amends survive a restart.
+    pub fn add_spreads(&mut self, batch: &[Spread], now: i64) -> Result<()> {
+        for s in batch {
+            self.spreads.push(*s);
+            self.conn.execute(
+                "INSERT INTO spreads(t,data) VALUES(?1,?2)",
+                params![s.t, serde_json::to_string(s)?],
+            )?;
+        }
+        // Keep the ledger within the retention window, as with Samples and Rollups.
+        let keep_from = now.saturating_sub(RETAIN_MS);
+        let cut = self.spreads.partition_point(|s| s.t < keep_from);
+        if cut > 0 {
+            self.spreads.drain(..cut);
+            self.conn
+                .execute("DELETE FROM spreads WHERE t<?1", [keep_from])?;
+        }
+        Ok(())
+    }
+    /// The recorded spreads from time `t` on, oldest first.
+    pub fn spreads_from(&self, t: i64) -> &[Spread] {
+        let idx = self.spreads.partition_point(|s| s.t < t);
+        &self.spreads[idx..]
+    }
+    /// Records the completion spreads of one Scrape at time `t` and amends the
+    /// stored past Samples they cover. Returns the amended rows that changed.
+    pub fn record_spreads(
+        &mut self,
+        spreads: &[Spread],
+        t: i64,
+    ) -> Result<Vec<(i64, Option<f64>, Option<f64>)>> {
+        if spreads.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.add_spreads(spreads, t)?;
+        let wall_ms = spreads
+            .iter()
+            .map(|s| (s.gen_wall.max(s.prompt_wall) * 1000.0) as i64)
+            .max()
+            .unwrap_or(0);
+        self.amend(t - wall_ms, t)
+    }
+    /// Amends the stored raw Samples in [from, to] with the completion spreads:
+    /// rewrites their two throughput fields and returns `(t, throughput,
+    /// prefill_throughput)` of every row in the range, in time order. The
+    /// pending Rollup of a touched minute is rebuilt from the amended rows, so
+    /// stored Rollups carry the amended values too.
+    pub fn amend(
+        &mut self,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(i64, Option<f64>, Option<f64>)>> {
+        let window = 30_000;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT data FROM raw WHERE t>=?1 AND t<=?2 ORDER BY t")?;
+        let frames: Vec<Frame> = stmt
+            .query_map(params![from - window - 2000, to], |row| {
+                row.get::<_, String>(0)
+            })?
+            .map(|s| Ok(serde_json::from_str(&s?)?))
+            .collect::<Result<Vec<Frame>>>()?;
+        let cut = self.spreads.partition_point(|s| {
+            s.t < from.saturating_sub(window + SPREAD_MARGIN_MS)
+        });
+        let spreads = &self.spreads[cut..];
+        let mut out = Vec::new();
+        let mut touched: BTreeMap<i64, ()> = BTreeMap::new();
+        for f in &frames {
+            if f.sample.t < from || f.sample.t > to {
+                continue;
+            }
+            // The same rate-window anchor as `series`: the last frame at or before
+            // the window boundary.
+            let boundary = f.sample.t - window;
+            let idx = frames.partition_point(|f| f.sample.t <= boundary);
+            let first = frames
+                .get(idx.saturating_sub(1))
+                .filter(|anchor| anchor.sample.t < f.sample.t);
+            let mut s = Sample::default();
+            if let Some(first) = first {
+                apply_rates(&mut s, first, f, window, spreads);
+            }
+            if s.throughput != f.sample.throughput
+                || s.prefill_throughput != f.sample.prefill_throughput
+            {
+                let mut amended = f.clone();
+                amended.sample.throughput = s.throughput;
+                amended.sample.prefill_throughput = s.prefill_throughput;
+                self.conn.execute(
+                    "UPDATE raw SET data=?2 WHERE t=?1",
+                    params![f.sample.t, serde_json::to_string(&amended)?],
+                )?;
+                touched.insert(f.sample.t / 60_000 * 60_000, ());
+            }
+            out.push((f.sample.t, s.throughput, s.prefill_throughput));
+        }
+        for minute in touched.keys() {
+            if self.pending.as_ref().is_some_and(|p| p.t == *minute) {
+                let mut tp = Stat::default();
+                let mut ppt = Stat::default();
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT data FROM raw WHERE t>=?1 AND t<?2 ORDER BY t")?;
+                let rows = stmt.query_map(params![*minute, *minute + 60_000], |row| {
+                    row.get::<_, String>(0)
+                })?;
+                for row in rows {
+                    let f: Frame = serde_json::from_str(&row?)?;
+                    tp.add(f.sample.throughput);
+                    ppt.add(f.sample.prefill_throughput);
+                }
+                if let Some(p) = self.pending.as_mut() {
+                    p.stats[7] = tp;
+                    p.stats[9] = ppt;
+                }
+            }
+        }
+        Ok(out)
     }
     pub fn insert(&mut self, frame: &Frame, raw: bool) -> Result<()> {
         if raw {
@@ -221,6 +359,8 @@ impl Store {
             .execute("DELETE FROM rollups WHERE t<?1", [now - RETAIN_MS])?;
         self.conn
             .execute("DELETE FROM events WHERE t<?1", [now - RETAIN_MS])?;
+        self.conn
+            .execute("DELETE FROM spreads WHERE t<?1", [now - RETAIN_MS])?;
         Ok(())
     }
     pub fn series(&self, from: i64, to: i64, step: Option<i64>, now: i64) -> Result<Value> {
@@ -228,6 +368,13 @@ impl Store {
         self.flush()?;
         let window = step.max(30_000);
         let start = from.div_euclid(step) * step;
+        // Completion spreads that can change the rate columns of this query: those
+        // finishing inside the range, and those whose spread still reaches back into
+        // it from after the range.
+        let cut = self
+            .spreads
+            .partition_point(|s| s.t < start.saturating_sub(window + SPREAD_MARGIN_MS));
+        let spreads = &self.spreads[cut..];
         let mut buckets: BTreeMap<i64, Rollup> = BTreeMap::new();
         let mut frames: Vec<Frame> = Vec::new();
         if source == "raw" {
@@ -307,7 +454,7 @@ impl Store {
                         .filter(|f| f.sample.t < last.sample.t);
                     let mut s = Sample::default();
                     if let Some(first) = first {
-                        apply_rates(&mut s, first, last, window);
+                        apply_rates(&mut s, first, last, window, spreads);
                     }
                     vs[6..14].copy_from_slice(&[
                         s.gen_speed,
@@ -420,7 +567,7 @@ mod tests {
                 sec,
                 sec
             );
-            let (mut f, _) = tracker.sample(sec * 1000, Some(&text), Status::Up);
+            let (mut f, _) = tracker.sample(sec * 1000, Some(&text), Status::Up, &[]);
             f.sample.cache_lookup_hit_rate = Some(999.0);
             store.insert(&f, true).unwrap();
         }

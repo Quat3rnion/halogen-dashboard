@@ -60,6 +60,14 @@ All rates use a rolling window of 30 s (the "rate window") in live data. In rang
 
 Cache rates are `null` when the counter is missing at either end of the window. All new Sample fields are `null` on Halogen 0.17.3. New Totals fields start at 0 when the counters are missing. Cache values come from the engine's last report. They can lag by `cache_stats_age` seconds.
 
+### Completion spreads
+
+Halogen credits a request's tokens to `llamacpp:tokens_predicted_total`, `llamacpp:prompt_tokens_total` and the seconds counters only when the request finishes. The Collector therefore cannot show the true Throughput and Prefill throughput while requests run: the counters stand still, then jump.
+
+When a Scrape sees an increase of ΔN tokens over ΔT engine-seconds, the Collector records a **completion spread**: the tokens are moved back over the wall time those requests ran, `ΔT / concurrency`, where concurrency is the number of requests that finished together. The spread never reaches back before the time the Slots became busy, or before the last **Restart**. The per-request speeds (`gen_speed`, `prefill_speed`) stay the completion ratio ΔN / ΔT.
+
+The Collector amends the stored raw Samples and the pending Rollup for `throughput` and `prefill_throughput`, serves the amended values from `/api/series`, and sends each amended past Sample to live clients as an `amend` event (see `/api/stream`). The charts mark these two lines as estimated. The ledger is kept for 30 d, like Rollups; a spread longer than 24 h is truncated at that point.
+
 ## Data types
 
 ```ts
@@ -162,7 +170,7 @@ Gauge columns show the mean in each bucket. Rate columns use counter changes ove
 
 `GET /api/events?from=<ms>&to=<ms>` returns `Event[]`, oldest first.
 
-`GET /api/stream` is Server-Sent Events. On connect, it sends `event: snapshot` with the `/api/snapshot` body. After that it sends `event: sample` (a `Sample`) each second, `event: info` when `Info` changes, `event: cache` after each `/cache` Scrape, and `event: event` for each new `Event`. It sends a `: keepalive` comment every 15 s.
+`GET /api/stream` is Server-Sent Events. On connect, it sends `event: snapshot` with the `/api/snapshot` body. After that it sends `event: sample` (a `Sample`) each second, `event: info` when `Info` changes, `event: cache` after each `/cache` Scrape, `event: event` for each new `Event`, and `event: amend` for each stored past Sample that a completion spread changed. An `amend` carries `{"t": ms, "throughput": number|null, "prefill_throughput": number|null}`; the page replaces the two throughput fields of that Sample in the live buffer. It sends a `: keepalive` comment every 15 s.
 
 `GET /metrics` is the Prometheus re-export for ADR 0001. It shows the adjusted counters with the Halogen names, the current gauges, `halogen_dashboard_status{status="up|degraded|down"}` and `halogen_dashboard_restarts_total`.
 

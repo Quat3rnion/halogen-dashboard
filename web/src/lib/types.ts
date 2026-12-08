@@ -121,6 +121,17 @@ export interface Snapshot {
   events: HEvent[];
 }
 
+/**
+ * An amended past Sample. Halogen credits a request's tokens when it finishes,
+ * so the Collector spreads them back over the run time and re-sends the amended
+ * throughput fields of the covered Samples.
+ */
+export interface Amend {
+  t: number;
+  throughput: number | null;
+  prefill_throughput: number | null;
+}
+
 /** Numeric columns of a Series, in the order the page uses them. */
 export const SERIES_FIELDS = [
   'busy_slots',

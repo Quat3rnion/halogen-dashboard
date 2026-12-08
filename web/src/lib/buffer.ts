@@ -4,6 +4,7 @@
 
 import {
   SERIES_FIELDS,
+  type Amend,
   type Column,
   type Sample,
   type Series,
@@ -120,6 +121,24 @@ export class TimeBuffer {
       kv_waiting_max: x.kv_waiting ?? null,
     };
     for (const f of SERIES_FIELDS) this.cols[f].push(row[f]);
+    return true;
+  }
+
+  /**
+   * Apply one amended past Sample from the Collector: replace the throughput
+   * fields of the row at `x.t`. Returns false when the buffer holds no such row.
+   */
+  amend(x: Amend): boolean {
+    let lo = 0;
+    let hi = this.t.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((this.t[mid] ?? 0) < x.t) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo >= this.t.length || this.t[lo] !== x.t) return false;
+    this.cols.throughput[lo] = x.throughput;
+    this.cols.prefill_throughput[lo] = x.prefill_throughput;
     return true;
   }
 

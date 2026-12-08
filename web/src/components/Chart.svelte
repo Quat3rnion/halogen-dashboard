@@ -308,6 +308,12 @@
       <li>
         <span class="sw" style="--c: var({l.color})" aria-hidden="true"></span>
         <span class="lbl">{l.label}</span>
+        {#if l.estimated}
+          <span
+            class="est"
+            title="Halogen credits a request's tokens when it finishes. The Collector spreads them back over the run time, so this line is an estimate.">estimated</span
+          >
+        {/if}
         <span class="val num">{l.fmt(valueAt(l.field, idx))}</span>
         {#if rollup && l.maxOf}
           <span class="mx num"><span class="sw band" style="--c: var({l.color})" aria-hidden="true"></span>max {l.fmt(valueAt(l.maxOf, idx))}</span>
@@ -368,6 +374,11 @@
     align-items: center;
     gap: 6px;
     color: var(--muted);
+  }
+  .est {
+    color: var(--faint);
+    font-style: italic;
+    cursor: help;
   }
   .mx {
     display: inline-flex;

@@ -40,7 +40,9 @@ pub fn seed(path: impl AsRef<Path>, days: u32, seed: u64) -> Result<()> {
             Status::Up
         };
         let values = (!down).then(|| model.metric_values());
-        let (frame, restart) = tracker.sample_values(t, values.as_ref(), status);
+        // Spreads of earlier Scrapes that can reach into this Sample's rate window.
+        let ledger = store.spreads_from(t - 60_000).to_vec();
+        let (frame, restart) = tracker.sample_values(t, values.as_ref(), status, &ledger);
         if restart {
             store.event(&Event::new(t, "restart"))?;
             uptime_since = Some(t);
@@ -66,6 +68,9 @@ pub fn seed(path: impl AsRef<Path>, days: u32, seed: u64) -> Result<()> {
             store.event(&e)?;
         }
         store.insert(&frame, t >= now - RAW_MS)?;
+        // Seeded history carries the same completion accounting as Halogen: record
+        // the spreads and amend the stored Samples they cover.
+        store.record_spreads(&frame.spreads, t)?;
         latest = Some(frame.sample);
         previous = status;
         outage = down;

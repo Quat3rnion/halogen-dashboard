@@ -96,6 +96,11 @@ impl App {
             let _ = self.tx.send((kind.into(), value));
         }
     }
+    /// The stored series, computed like `GET /api/series` with an explicit `now`.
+    pub fn series(&self, from: i64, to: i64, step: Option<i64>, now: i64) -> Result<Value> {
+        let i = self.inner.lock().unwrap();
+        i.store.series(from, to, step, now)
+    }
     fn record_event(&self, inner: &mut Inner, event: Event) -> Result<()> {
         inner.store.event(&event)?;
         self.send("event", &event);
@@ -111,7 +116,11 @@ impl App {
         } else {
             Status::Down
         };
-        let (frame, restart) = i.tracker.sample(t, text, status);
+        // Spreads of earlier Scrapes that can reach into this Sample's rate window.
+        // A spread that finished more than a minute ago has already ended before
+        // the window, so only the recent ledger matters here.
+        let ledger = i.store.spreads_from(t - 60_000).to_vec();
+        let (frame, restart) = i.tracker.sample(t, text, status, &ledger);
         if restart {
             self.record_event(&mut i, Event::new(t, "restart"))?;
             i.uptime_since = Some(t);
@@ -155,6 +164,10 @@ impl App {
             self.send("info", info);
         }
         i.store.insert(&frame, true)?;
+        // Halogen credits a request's tokens when it finishes. Record the spreads
+        // of this Scrape and amend the stored past Samples they cover, so the
+        // charts show the estimate over the run time instead of a completion spike.
+        let amended = i.store.record_spreads(&frame.spreads, t)?;
         i.store.flush()?;
         i.snapshot.latest = Some(frame.sample.clone());
         // Checkpoint the offsets as well as Samples, so Collector restarts preserve adjusted counters.
@@ -164,6 +177,16 @@ impl App {
             [checkpoint.to_string()],
         )?;
         self.send("sample", &frame.sample);
+        // Tell live clients the amended values of the past Samples, so their charts
+        // redraw with the estimate instead of the completion spike.
+        for (s, throughput, prefill_throughput) in amended {
+            if s < t {
+                self.send(
+                    "amend",
+                    &json!({"t": s, "throughput": throughput, "prefill_throughput": prefill_throughput}),
+                );
+            }
+        }
         Ok(())
     }
     fn scrape_health(&self, url: &str, health: Option<Value>, model: Option<String>) {

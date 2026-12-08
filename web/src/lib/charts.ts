@@ -13,6 +13,12 @@ export interface LineDef {
   /** Faint line that shows the maximum in each Rollup. Only for Rollup data. */
   maxOf?: SeriesField;
   fill?: boolean;
+  /**
+   * The Collector estimates this line. Halogen credits a request's tokens when
+   * the request finishes; the Collector spreads them back over the run time, so
+   * the chart shows an estimate while the request runs.
+   */
+  estimated?: boolean;
 }
 
 export interface AxisDef {
@@ -64,7 +70,7 @@ export const CHARTS: ChartDef[] = [
     title: 'Generation speed and Throughput',
     lines: [
       { field: 'gen_speed', label: 'Generation speed', color: '--s1', scale: 'tps', fmt: tokS, fill: true },
-      { field: 'throughput', label: 'Throughput', color: '--s2', scale: 'tps', fmt: tokS },
+      { field: 'throughput', label: 'Throughput', color: '--s2', scale: 'tps', fmt: tokS, estimated: true },
     ],
     axes: [{ scale: 'tps', side: 'left', unit: 'tokens/s', tick: numTick, minMax: 10 }],
   },
@@ -73,7 +79,7 @@ export const CHARTS: ChartDef[] = [
     title: 'Prefill speed and Prefill throughput',
     lines: [
       { field: 'prefill_speed', label: 'Prefill speed', color: '--s1', scale: 'tps', fmt: tokS, fill: true },
-      { field: 'prefill_throughput', label: 'Prefill throughput', color: '--s2', scale: 'tps', fmt: tokS },
+      { field: 'prefill_throughput', label: 'Prefill throughput', color: '--s2', scale: 'tps', fmt: tokS, estimated: true },
     ],
     axes: [{ scale: 'tps', side: 'left', unit: 'tokens/s', tick: numTick, minMax: 10 }],
   },
