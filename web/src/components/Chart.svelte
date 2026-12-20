@@ -164,7 +164,8 @@
       cursor: {
         sync: { key: 'halogen', setSeries: false },
         y: false,
-        drag: { x: false, y: false, setScale: false },
+        // Drag across a chart to zoom every chart to that stretch; the store fetches finer data for it.
+        drag: { x: true, y: false, setScale: false },
         points: { size: 6, width: 1.5 },
         focus: { prox: -1 },
       },
@@ -175,6 +176,16 @@
       hooks: {
         drawClear: [drawBands],
         draw: [drawRestarts],
+        setSelect: [
+          (pl) => {
+            const s = pl.select;
+            if (s.width < 8) return;
+            const a = pl.posToVal(s.left, 'x');
+            const b = pl.posToVal(s.left + s.width, 'x');
+            pl.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+            dash.zoomTo(a, b);
+          },
+        ],
         setCursor: [
           (pl) => {
             const i = pl.cursor.idx;
@@ -265,7 +276,84 @@
     return () => ro.disconnect();
   });
 
-  onDestroy(() => u?.destroy());
+  // Zoom by gesture:
+  //  - trackpad pinch (the browser sends it as ctrl+wheel) or Ctrl+mouse wheel: zoom around the pointer;
+  //    Shift+wheel: move earlier / later. A plain wheel still scrolls the page.
+  //  - touch: two fingers pinch to zoom and slide to move; one finger still scrolls the page.
+  // Gestures add up and are applied once they pause, so the data is fetched once, not on every step.
+  let pend = { f: 1, shift: 0, c: 0 };
+  let pendTimer: ReturnType<typeof setTimeout> | undefined;
+  function flush(): void {
+    const p = pend;
+    pend = { f: 1, shift: 0, c: 0 };
+    const [a, b] = dash.view();
+    const c = p.c || (a + b) / 2;
+    const na = c - (c - a) * p.f + p.shift;
+    const nb = c + (b - c) * p.f + p.shift;
+    if (Math.abs(p.f - 1) > 0.01 || Math.abs(p.shift) > 1000) dash.zoomTo(na, nb);
+  }
+  function later(): void {
+    clearTimeout(pendTimer);
+    pendTimer = setTimeout(flush, 250);
+  }
+  function xVal(clientX: number): number {
+    if (!u) return 0;
+    const r = u.over.getBoundingClientRect();
+    return u.posToVal(clientX - r.left, 'x');
+  }
+  function onWheel(e: WheelEvent): void {
+    if (!u || !(e.ctrlKey || e.shiftKey)) return;
+    e.preventDefault();
+    const [a, b] = dash.view();
+    if (e.shiftKey && !e.ctrlKey) {
+      pend.shift += ((e.deltaY || e.deltaX) / 500) * (b - a);
+    } else {
+      pend.f *= Math.exp(e.deltaY / 200);
+      pend.c = xVal(e.clientX);
+    }
+    later();
+  }
+  let t0: { d: number; cx: number; c: number } | null = null;
+  function tdist(e: TouchEvent): { d: number; cx: number } {
+    const [p, q] = [e.touches[0]!, e.touches[1]!];
+    return { d: Math.hypot(p.clientX - q.clientX, p.clientY - q.clientY), cx: (p.clientX + q.clientX) / 2 };
+  }
+  function onTouchStart(e: TouchEvent): void {
+    if (e.touches.length !== 2 || !u) return;
+    const m = tdist(e);
+    t0 = { ...m, c: xVal(m.cx) };
+  }
+  function onTouchMove(e: TouchEvent): void {
+    if (e.touches.length !== 2 || !t0 || !u) return;
+    e.preventDefault();
+    const m = tdist(e);
+    const [a, b] = dash.view();
+    const perPx = (b - a) / Math.max(1, u.over.clientWidth);
+    pend = { f: t0.d / Math.max(10, m.d), shift: (t0.cx - m.cx) * perPx, c: t0.c };
+  }
+  function onTouchEnd(e: TouchEvent): void {
+    if (!t0 || e.touches.length > 0) return;
+    t0 = null;
+    later();
+  }
+  $effect(() => {
+    const el = plotEl;
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+    };
+  });
+
+  onDestroy(() => {
+    clearTimeout(pendTimer);
+    u?.destroy();
+  });
 
   function valueAt(f: SeriesField, i: number | null): number | null {
     void dash.version;
@@ -289,7 +377,10 @@
     return def.lines.some((l) => b.cols[l.field].some((v) => v !== null));
   });
 
-  const longRange = $derived(dash.rangeDef.ms > 24 * 3600_000);
+  const longRange = $derived.by(() => {
+    const z = dash.zoom;
+    return (z ? z.to - z.from : dash.rangeDef.ms) > 24 * 3600_000;
+  });
 </script>
 
 <figure class="chart card" class:wide={def.wide} aria-labelledby="title-{def.id}">
@@ -324,7 +415,7 @@
   <div class="plot" bind:this={plotEl} aria-hidden="true"></div>
   {#if !hasData}
     <p class="empty">
-      {#if dash.loading}Loading data for {dash.rangeDef.name.toLowerCase()}…{:else if dash.isLive}Waiting for Samples from the Collector…{:else}No Samples in this range. Select a shorter range or check the Collector.{/if}
+      {#if dash.loading}Loading data for {dash.viewName.toLowerCase()}…{:else if dash.isLive}Waiting for Samples from the Collector…{:else}No Samples in this range. Select a shorter range or check the Collector.{/if}
     </p>
   {/if}
 </figure>
@@ -410,6 +501,8 @@
     }
   }
   .plot {
+    /* one finger scrolls the page; two-finger pinch and slide are the chart's own (zoom) */
+    touch-action: pan-y;
     height: var(--plot-h, 210px);
     width: 100%;
     min-width: 0;

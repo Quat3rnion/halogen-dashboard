@@ -60,6 +60,13 @@ function addDelta(base: Totals, now: Totals | null, then: Totals | null): Totals
   return out;
 }
 
+/** Zoom window from the address (?from=&to=, ms), so a zoomed view can be bookmarked or shared. */
+function readZoom(): { from: number; to: number } | null {
+  const q = new URLSearchParams(location.search);
+  const f = Number(q.get('from')), t = Number(q.get('to'));
+  return f > 0 && t > f ? { from: f, to: t } : null;
+}
+
 function readRange(): RangeId {
   const q = new URLSearchParams(location.search).get('range');
   return RANGES.some((r) => r.id === q) ? (q as RangeId) : 'live';
@@ -75,6 +82,8 @@ class Dashboard {
   /** Time of the last message on the stream. */
   lastMessage = $state(0);
   range = $state<RangeId>(readRange());
+  /** A zoomed window inside a historical view. null = the range's own window, ending now. */
+  zoom = $state.raw<{ from: number; to: number } | null>(readZoom());
   /** Bumped when chart data changes. Charts and sparklines redraw on it. */
   version = $state(0);
   /** Bumped when the live 5-minute buffer changes. */
@@ -117,6 +126,16 @@ class Dashboard {
     return RANGES.find((r) => r.id === this.range) ?? RANGES[0]!;
   }
 
+  /** Name of what is shown: the range, or the zoomed window ("Sat 01:00-07:00"). */
+  get viewName(): string {
+    const z = this.zoom;
+    if (!z || this.isLive) return this.rangeDef.name;
+    const f = new Date(z.from), t = new Date(z.to);
+    const hm = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    const day = (d: Date) => d.toLocaleDateString([], { weekday: 'short' });
+    return f.toDateString() === t.toDateString() ? `${day(f)} ${hm(f)}-${hm(t)}` : `${day(f)} ${hm(f)} to ${day(t)} ${hm(t)}`;
+  }
+
   get isLive(): boolean {
     return this.range === 'live';
   }
@@ -152,12 +171,83 @@ class Dashboard {
   }
 
   setRange(id: RangeId): void {
-    if (id === this.range) return;
+    if (id === this.range && !this.zoom) return;
     this.range = id;
+    this.zoom = null;
+    this.writeUrl();
+    this.applyRange();
+  }
+
+  private writeUrl(): void {
     const u = new URL(location.href);
-    if (id === 'live') u.searchParams.delete('range');
-    else u.searchParams.set('range', id);
+    if (this.range === 'live') u.searchParams.delete('range');
+    else u.searchParams.set('range', this.range);
+    if (this.zoom) {
+      u.searchParams.set('from', String(this.zoom.from));
+      u.searchParams.set('to', String(this.zoom.to));
+    } else {
+      u.searchParams.delete('from');
+      u.searchParams.delete('to');
+    }
     history.replaceState(null, '', u);
+  }
+
+  /** The window the charts show now, [from, to] in ms. */
+  view(): [number, number] {
+    const now = Date.now();
+    if (this.zoom) return [this.zoom.from, this.zoom.to];
+    if (this.isLive) return [now - LIVE_MS, now];
+    return [this.xFrom || now - this.rangeDef.ms, this.xTo || now];
+  }
+
+  /** Show exactly [from, to] (at least 5 minutes, never past now); every chart follows and the data is fetched again
+   *  at the detail that window allows. From Live it switches to a historical view. */
+  zoomTo(from: number, to: number): void {
+    const now = Date.now();
+    if (to > now) {
+      from -= to - now;
+      to = now;
+    }
+    if (to - from < 5 * MIN) {
+      const c = (from + to) / 2;
+      from = c - 2.5 * MIN;
+      to = Math.min(now, c + 2.5 * MIN);
+    }
+    if (to - from > 365 * DAY) from = to - 365 * DAY;
+    if (this.isLive) this.range = to - from > 6 * HOUR ? '24h' : '6h';
+    this.zoom = { from: Math.round(from), to: Math.round(to) };
+    this.writeUrl();
+    this.applyRange();
+  }
+
+  /** factor < 1 zooms in, > 1 out, around `center` (ms; default the middle). */
+  zoomBy(factor: number, center?: number): void {
+    const [a, b] = this.view();
+    const c = center ?? (a + b) / 2;
+    this.zoomTo(c - (c - a) * factor, c + (b - c) * factor);
+  }
+
+  /** Move the window by a fraction of its width (negative = earlier). */
+  pan(frac: number): void {
+    const [a, b] = this.view();
+    const d = (b - a) * frac;
+    this.zoomTo(a + d, b + d);
+  }
+
+  /** Last night, 21:00 to 08:00 (a morning look at the overnight load); before 08:00 or after 21:00, that night so far. */
+  lastNight(): void {
+    const d = new Date();
+    const start = new Date(d);
+    start.setHours(21, 0, 0, 0);
+    if (d.getHours() < 21) start.setDate(start.getDate() - 1);
+    // still in that night (evening, or before 08:00): from 21:00 to now, not a window slid back from now
+    this.zoomTo(start.getTime(), Math.min(start.getTime() + 11 * HOUR, Date.now()));
+  }
+
+  resetZoom(): void {
+    if (!this.zoom) return;
+    this.zoom = null;
+    this.writeUrl();
     this.applyRange();
   }
 
@@ -308,20 +398,21 @@ class Dashboard {
     const ac = new AbortController();
     this.abort = ac;
     this.loading = true;
-    const to = Date.now();
-    const from = to - def.ms;
+    const z = this.zoom;
+    const to = z ? z.to : Date.now();
+    const from = z ? z.from : to - def.ms;
     try {
       const [s, ev] = await Promise.all([
         fetchSeries(from, to, undefined, ac.signal),
         fetchEvents(from, to, ac.signal),
       ]);
-      if (ac.signal.aborted || this.range !== def.id) return;
+      if (ac.signal.aborted || this.range !== def.id || this.zoom !== z) return;
       this.hist.load(s as Series);
       this.histEvents = [...ev].sort((a, b) => a.t - b.t);
       this.source = s.source;
       this.rangeTotals = s.totals_in_range;
-      this.xFrom = s.from || from;
-      this.xTo = s.to || to;
+      this.xFrom = z ? from : s.from || from;
+      this.xTo = z ? to : s.to || to;
       this.error = null;
       this.scheduleDraw();
     } catch (err) {
@@ -351,9 +442,11 @@ class Dashboard {
       this.rangeTotals = null;
       this.scheduleDraw();
       void this.loadHist();
-      this.refreshTimer = setInterval(() => {
-        if (document.visibilityState === 'visible') void this.loadHist();
-      }, this.rangeDef.refresh);
+      // A zoomed window that ended in the past does not change: no need to fetch it again and again.
+      if (!this.zoom || this.zoom.to > Date.now() - 2 * MIN)
+        this.refreshTimer = setInterval(() => {
+          if (document.visibilityState === 'visible') void this.loadHist();
+        }, this.rangeDef.refresh);
     }
   }
 
