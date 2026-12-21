@@ -23,6 +23,7 @@ The screenshots show simulated data from `fake-halogen`.
 - Prompt cache, KV pool and NPU details, and an event log.
 - Time ranges: Live 5 min, 15 min, 1 h, 6 h, 24 h, 7 d and 30 d. The charts show Outages as gaps and Restarts as markers.
 - Dark and light themes. The default theme follows the system setting.
+- Zoom: drag across a chart, pinch (trackpad, or two fingers on a touch screen) or Ctrl+wheel to zoom every chart to that window; Shift+wheel or the arrow buttons move it earlier or later, Last night shows 21:00-08:00, and the window is kept in the address so it can be bookmarked.
 - Arrange: move, resize and hide the charts and panels (drag or arrow buttons). The layout is saved in the browser; Reset to default restores it.
 
 `CONTEXT.md` defines each term.

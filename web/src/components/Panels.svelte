@@ -161,7 +161,7 @@
   <article class="card panel log">
     <header>
       <h2>Event log</h2>
-      <span class="aside">{dash.isLive ? 'Newest 100' : dash.rangeDef.name}</span>
+      <span class="aside">{dash.isLive ? 'Newest 100' : dash.viewName}</span>
     </header>
     {#if events.length}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->

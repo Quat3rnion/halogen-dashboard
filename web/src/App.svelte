@@ -58,7 +58,7 @@
   </div>
 
   <section class="blocks" aria-label="Charts and details">
-    <h2 class="sr-only">Charts, {dash.rangeDef.name.toLowerCase()}{dash.source === 'rollup' ? ', one-minute Rollups' : ''}</h2>
+    <h2 class="sr-only">Charts, {dash.viewName.toLowerCase()}{dash.source === 'rollup' ? ', one-minute Rollups' : ''}</h2>
     {#each blocks as b, i (b.id)}
       <Block block={b} first={i === 0} last={i === blocks.length - 1}>
         {#if chartDef.has(b.id)}

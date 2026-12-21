@@ -56,7 +56,7 @@
   <Tile label="Mean service time" value={svc[0]} unit={svc[1]} field="mean_service_time" />
 
   <div class="totals">
-    <p class="tlabel">Totals, {dash.rangeDef.name.toLowerCase()}</p>
+    <p class="tlabel">Totals, {dash.viewName.toLowerCase()}</p>
     <dl>
       <div>
         <dt>Requests</dt>

@@ -36,6 +36,13 @@
     { id: 'light', label: 'Light theme' },
   ];
 
+  function zoomLabel(z: { from: number; to: number }): string {
+    const f = new Date(z.from), t = new Date(z.to);
+    const hm = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    const day = (d: Date) => d.toLocaleDateString([], { weekday: 'short' });
+    return f.toDateString() === t.toDateString() ? `${day(f)} ${hm(f)}-${hm(t)}` : `${day(f)} ${hm(f)} - ${day(t)} ${hm(t)}`;
+  }
+
   function pickRange(e: Event): void {
     dash.setRange((e.currentTarget as HTMLInputElement).value as RangeId);
   }
@@ -84,12 +91,27 @@
     <fieldset class="seg ranges">
       <legend class="sr-only">Time range</legend>
       {#each RANGES as r (r.id)}
-        <label class:on={dash.range === r.id}>
+        <label class:on={dash.range === r.id && !dash.zoom}>
           <input type="radio" name="range" value={r.id} checked={dash.range === r.id} onchange={pickRange} aria-label={r.name} />
           <span>{r.label}</span>
         </label>
       {/each}
     </fieldset>
+
+    <!-- Zoom: last night in one tap, then in / out / earlier / later; also drag, pinch or Ctrl+wheel on a chart -->
+    <div class="seg zoom" role="group" aria-label="Zoom">
+      <button type="button" onclick={() => dash.lastNight()} title="Last night, 21:00 to 08:00">Last night</button>
+      {#if !dash.isLive}
+        <button type="button" onclick={() => dash.pan(-0.5)} title="Earlier" aria-label="Earlier">&#9664;</button>
+        <button type="button" onclick={() => dash.zoomBy(0.5)} title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" onclick={() => dash.zoomBy(2)} title="Zoom out" aria-label="Zoom out">&minus;</button>
+        <button type="button" onclick={() => dash.pan(0.5)} title="Later" aria-label="Later">&#9654;</button>
+      {/if}
+      {#if dash.zoom}
+        <span class="zwin num">{zoomLabel(dash.zoom)}</span>
+        <button type="button" onclick={() => dash.resetZoom()} title="Back to the whole range" aria-label="Reset zoom">&times;</button>
+      {/if}
+    </div>
 
     <fieldset class="seg theme">
       <legend class="sr-only">Theme</legend>
@@ -329,6 +351,32 @@
     user-select: none;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+  }
+  .zoom {
+    align-items: center;
+    gap: 2px;
+  }
+  .zoom button {
+    min-height: 28px;
+    min-width: 30px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+  .zoom button:hover {
+    color: var(--text);
+    background: var(--accent-soft);
+  }
+  .zoom .zwin {
+    padding: 0 6px;
+    font-size: var(--fs-sm);
+    color: var(--text);
+    white-space: nowrap;
   }
   .seg label:hover {
     color: var(--text);
