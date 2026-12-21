@@ -149,7 +149,7 @@
       </ul>
       <dl class="kv">
         <dt>Queued</dt><dd class="num">{int(npu.queued)}</dd>
-        <dt>Passes</dt><dd class="num">{int(npu.passes)}</dd>
+        <dt title="Generation passes only: embedding and rerank work is not counted here">Text passes</dt><dd class="num">{int(npu.passes)}</dd>
         <dt>Contexts</dt><dd class="num">{int(npu.contexts)}</dd>
       </dl>
     {:else}
