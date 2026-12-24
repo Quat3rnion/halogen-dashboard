@@ -36,6 +36,36 @@
     { id: 'light', label: 'Light theme' },
   ];
 
+  // Phone strip: on narrow screens the header scrolls away; once it is off-screen a thin strip with only the time
+  // ranges stays pinned at the top, so the range can be changed anywhere down the page.
+  let bar = $state<HTMLElement>();
+  let offscreen = $state(false);
+  const showPin = $derived(offscreen);
+  $effect(() => {
+    if (!bar) return;
+    const io = new IntersectionObserver((list) => {
+      const e = list[list.length - 1];
+      if (e) offscreen = !e.isIntersecting;
+    });
+    io.observe(bar);
+    // Second trigger: the header's own position, read at most once a frame while scrolling, so the strip does not
+    // wait for the observer on a busy page.
+    let frame = 0;
+    const onScroll = (): void => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (bar) offscreen = bar.getBoundingClientRect().bottom <= 0;
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      io.disconnect();
+      window.removeEventListener('scroll', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  });
+
   function pickRange(e: Event): void {
     dash.setRange((e.currentTarget as HTMLInputElement).value as RangeId);
   }
@@ -44,7 +74,7 @@
   }
 </script>
 
-<header class="bar">
+<header class="bar" bind:this={bar}>
   <div class="id">
     <h1 class="brand" translate="no">Halogen</h1>
     <div class="status s-{status ?? 'none'}" role="status">
@@ -126,6 +156,24 @@
     >
   </div>
 </header>
+
+<!-- fixed holder, kept outside the header: the header's backdrop-filter would turn "fixed" into "scrolls with the
+     header". Opaque, no blur. It relies on the page never being wider than the screen: on a wider page Chrome on
+     Android lays the page out wide and shrinks it, and anything pinned to the top (fixed or sticky) then sits above
+     the visible area whenever the address bar hides. -->
+<div class="pinwrap">
+<div class="pin" class:show={showPin} inert={!showPin}>
+  <fieldset class="seg ranges">
+    <legend class="sr-only">Time range</legend>
+    {#each RANGES as r (r.id)}
+      <label class:on={dash.range === r.id}>
+        <input type="radio" name="range-pin" value={r.id} checked={dash.range === r.id} onchange={pickRange} aria-label={r.name} />
+        <span>{r.label}</span>
+      </label>
+    {/each}
+  </fieldset>
+</div>
+</div>
 
 <style>
   .bar {
@@ -354,7 +402,49 @@
     padding: 0 7px;
   }
 
+  .pinwrap {
+    display: none;
+  }
+
   @media (max-width: 720px) {
+    .pinwrap {
+      display: block;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: auto;
+      padding-top: env(safe-area-inset-top, 0px);
+      z-index: 20;
+      pointer-events: none;
+    }
+    .pin {
+      position: relative;
+      pointer-events: auto;
+      padding: var(--sp-2) var(--sp-3);
+      background: var(--bg);
+      border-bottom: 1px solid var(--line-soft);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+      transform: translateY(-110%);
+      visibility: hidden;
+      transition:
+        transform 220ms var(--ease),
+        visibility 0s linear 220ms;
+    }
+    .pin.show {
+      transform: none;
+      visibility: visible;
+      transition: transform 220ms var(--ease);
+    }
+    .pin .ranges {
+      display: flex;
+      width: 100%;
+      overflow-x: auto;
+    }
+    .pin .ranges label {
+      flex: 1 0 auto;
+      padding: 0 6px;
+    }
     .bar {
       position: static;
       padding: var(--sp-2) var(--sp-3);
@@ -387,6 +477,11 @@
     .ranges label {
       flex: 1 0 auto;
       padding: 0 6px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pin {
+      transition: none;
     }
   }
 </style>
