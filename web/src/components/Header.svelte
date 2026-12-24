@@ -48,7 +48,22 @@
       if (e) offscreen = !e.isIntersecting;
     });
     io.observe(bar);
-    return () => io.disconnect();
+    // Second trigger: the header's own position, read at most once a frame while scrolling, so the strip does not
+    // wait for the observer on a busy page.
+    let frame = 0;
+    const onScroll = (): void => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (bar) offscreen = bar.getBoundingClientRect().bottom <= 0;
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      io.disconnect();
+      window.removeEventListener('scroll', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
   });
 
   function pickRange(e: Event): void {
@@ -142,8 +157,10 @@
   </div>
 </header>
 
-<!-- sticky, zero-height holder: Chrome on Android keeps sticky elements pinned while its address bar hides (a fixed,
-     blurred strip vanished there) -->
+<!-- fixed holder, kept outside the header: the header's backdrop-filter would turn "fixed" into "scrolls with the
+     header". Opaque, no blur. It relies on the page never being wider than the screen: on a wider page Chrome on
+     Android lays the page out wide and shrinks it, and anything pinned to the top (fixed or sticky) then sits above
+     the visible area whenever the address bar hides. -->
 <div class="pinwrap">
 <div class="pin" class:show={showPin} inert={!showPin}>
   <fieldset class="seg ranges">
@@ -392,16 +409,18 @@
   @media (max-width: 720px) {
     .pinwrap {
       display: block;
-      position: sticky;
-      top: 0;
-      height: 0;
-      z-index: 20;
-    }
-    .pin {
-      position: absolute;
+      position: fixed;
       top: 0;
       left: 0;
       right: 0;
+      height: auto;
+      padding-top: env(safe-area-inset-top, 0px);
+      z-index: 20;
+      pointer-events: none;
+    }
+    .pin {
+      position: relative;
+      pointer-events: auto;
       padding: var(--sp-2) var(--sp-3);
       background: var(--bg);
       border-bottom: 1px solid var(--line-soft);
